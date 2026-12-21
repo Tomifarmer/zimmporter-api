@@ -161,6 +161,30 @@ class TestSearchRoute:
         data = resp.json()
         assert data["results"][0]["thumbnail"] == original_url
 
+    def test_search_direct_album_id_returns_single_result(self, test_client, mocker):
+        mock_yt = mocker.patch("zimmporter.core.YTMusic")
+        mock_instance = mocker.MagicMock()
+        mock_instance.get_album.return_value = {
+            "title": "Route Album",
+            "year": "2024",
+            "type": "Album",
+            "artists": [{"name": "Route Artist"}],
+            "tracks": [{"title": "Track"}],
+            "thumbnails": [{"url": "https://large.jpg", "width": 300, "height": 300}],
+        }
+        mock_yt.return_value = mock_instance
+
+        resp = test_client.get("/search?q=MPREb_route123&type=songs")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert len(data["results"]) == 1
+        result = data["results"][0]
+        assert result["resultType"] == "album"
+        assert result["browseId"] == "MPREb_route123"
+        assert result["title"] == "Route Album"
+        assert result["available"] is False
+        mock_instance.search.assert_not_called()
+
 
 class TestSearchAvailability:
     def _add_available(self, artist, album, browse_id=None):

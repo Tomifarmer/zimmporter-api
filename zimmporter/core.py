@@ -13,6 +13,7 @@ Because state is lost after a ``billiard.Pool`` fork, ``logger`` and
 
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -151,6 +152,86 @@ def _flag_stale_cookies(err: Exception) -> None:
         )
 
 
+#: Patterns for raw YouTube Music IDs that can be resolved directly instead of
+#: running a text search.
+_ALBUM_ID_RE = re.compile(r"^MPREb_[A-Za-z0-9_-]+$")
+_PLAYLIST_BROWSE_ID_RE = re.compile(r"^VL[A-Za-z0-9_-]{6,}$")
+_PLAYLIST_ID_RE = re.compile(r"^PL[A-Za-z0-9_-]{6,}$")
+_ALBUM_PLAYLIST_ID_RE = re.compile(r"^OLAK5uy_[A-Za-z0-9_-]+$")
+
+
+def _classify_direct_id(value: str) -> tuple[str, str] | None:
+    """Classify a raw YouTube Music album/playlist ID.
+
+    Args:
+        value: Search box contents.
+
+    Returns:
+        ``(kind, id)`` where ``kind`` is ``"album"``, ``"playlist"``, or
+        ``"album_playlist"``; or ``None`` when ``value`` is not an ID.
+        Playlist browse IDs are normalized to the ``VL``-prefixed form.
+    """
+    query = value.strip()
+    if _ALBUM_ID_RE.fullmatch(query):
+        return "album", query
+    if _ALBUM_PLAYLIST_ID_RE.fullmatch(query):
+        return "album_playlist", query
+    if _PLAYLIST_BROWSE_ID_RE.fullmatch(query):
+        return "playlist", query
+    if _PLAYLIST_ID_RE.fullmatch(query):
+        return "playlist", f"VL{query}"
+    return None
+
+
+def _largest_thumbnail_url(item: dict) -> str | None:
+    """Return the URL of the largest thumbnail in a ytmusicapi item."""
+    thumbnails = item.get("thumbnails") or []
+    if not thumbnails:
+        return None
+    return max(thumbnails, key=lambda t: t.get("width", 0) * t.get("height", 0)).get("url")
+
+
+def _album_result(browse_id: str, data: dict) -> dict:
+    """Build a search-compatible album result from ``get_album`` data."""
+    tracks = data.get("tracks") or []
+    track_count = data.get("trackCount")
+    if track_count is None:
+        track_count = len(tracks)
+    year = data.get("year")
+    return {
+        "resultType": "album",
+        "browseId": browse_id,
+        "title": data.get("title", ""),
+        "year": "" if year is None else str(year),
+        "type": data.get("type") or "Album",
+        "artist": [a.get("name", "") for a in data.get("artists", []) if a.get("name")],
+        "thumbnail": _largest_thumbnail_url(data),
+        "trackCount": track_count,
+    }
+
+
+def _playlist_result(browse_id: str, data: dict) -> dict:
+    """Build a search-compatible playlist result from ``get_playlist`` data."""
+    author = data.get("author")
+    author_name = author.get("name", "") if isinstance(author, dict) else author or ""
+    if not author_name:
+        collaborators = data.get("collaborators")
+        if isinstance(collaborators, dict):
+            author_name = collaborators.get("text", "")
+    tracks = data.get("tracks") or []
+    track_count = data.get("trackCount")
+    if track_count is None:
+        track_count = len(tracks)
+    return {
+        "resultType": "playlist",
+        "browseId": browse_id,
+        "title": data.get("title", ""),
+        "author": author_name,
+        "thumbnail": _largest_thumbnail_url(data),
+        "trackCount": track_count,
+    }
+
+
 class Zimmporter:
     """Orchestrates YouTube Music search, download, conversion, and upload.
 
@@ -213,6 +294,10 @@ class Zimmporter:
             * ``"artist"`` — ``name``, ``subscribers``
             * ``"playlist"`` / ``"featured_playlists"`` — ``browseId``, ``title``, ``author``
         """
+        direct = _classify_direct_id(string)
+        if direct is not None:
+            return self._lookup_direct_id(*direct)
+
         results = []
         for item_count, result in enumerate(self.yt.search(string, filter=filter, limit=limit)):
             thumbnails = result.get("thumbnails", [])
@@ -272,6 +357,38 @@ class Zimmporter:
             if item_count >= limit:
                 break
         return results
+
+    def _lookup_direct_id(self, kind: str, identifier: str) -> list[dict]:
+        """Resolve a raw album/playlist ID to a single search result.
+
+        Args:
+            kind: ``"album"``, ``"playlist"``, or ``"album_playlist"``.
+            identifier: Raw ID from the search box (playlist IDs start with
+                ``VL``).
+
+        Returns:
+            A one-item list with the normalized result, or ``[]`` when the ID
+            cannot be resolved.
+        """
+        try:
+            if kind == "playlist":
+                data = self.yt.get_playlist(identifier)
+                if not isinstance(data, dict) or not data.get("title"):
+                    return []
+                return [_playlist_result(identifier, data)]
+
+            album_id = identifier
+            if kind == "album_playlist":
+                album_id = self.yt.get_album_browse_id(identifier)
+                if not album_id:
+                    return []
+            data = self.yt.get_album(album_id)
+            if not isinstance(data, dict) or not data.get("title"):
+                return []
+            return [_album_result(album_id, data)]
+        except Exception as exc:
+            self.logger.warning("Direct lookup failed for %s: %s", identifier, exc)
+            return []
 
     def download_bulk(self, ids: str, album: bool = True, playlist: bool = False, concurrent: int = 4) -> None:
         """Download one or more albums or playlists using parallel workers.
