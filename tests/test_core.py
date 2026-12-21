@@ -139,6 +139,125 @@ class TestSearch:
         results = zimm.search("no results")
         assert results == []
 
+    def test_search_album_id_returns_single_direct_result(self, mocker):
+        mock_yt = mocker.patch("zimmporter.core.YTMusic")
+        mock_instance = MagicMock()
+        mock_instance.get_album.return_value = {
+            "title": "Direct Album",
+            "year": "2024",
+            "type": "Album",
+            "artists": [{"name": "Direct Artist"}],
+            "trackCount": 2,
+            "tracks": [{"title": "One"}, {"title": "Two"}],
+            "thumbnails": [
+                {"url": "https://small.jpg", "width": 60, "height": 60},
+                {"url": "https://large.jpg", "width": 300, "height": 300},
+            ],
+        }
+        mock_yt.return_value = mock_instance
+
+        zimm = Zimmporter()
+        results = zimm.search("MPREb_direct123", filter="songs", limit=10)
+
+        assert len(results) == 1
+        result = results[0]
+        assert result["resultType"] == "album"
+        assert result["browseId"] == "MPREb_direct123"
+        assert result["title"] == "Direct Album"
+        assert result["year"] == "2024"
+        assert result["type"] == "Album"
+        assert result["artist"] == ["Direct Artist"]
+        assert result["thumbnail"] == "https://large.jpg"
+        assert result["trackCount"] == 2
+        mock_instance.get_album.assert_called_once_with("MPREb_direct123")
+        mock_instance.search.assert_not_called()
+
+    def test_search_playlist_browse_id_returns_single_direct_result(self, mocker):
+        mock_yt = mocker.patch("zimmporter.core.YTMusic")
+        mock_instance = MagicMock()
+        mock_instance.get_playlist.return_value = {
+            "title": "Direct Playlist",
+            "author": {"name": "Playlist Author"},
+            "trackCount": 5,
+            "tracks": [{"title": "One"}],
+            "thumbnails": [
+                {"url": "https://small.jpg", "width": 60, "height": 60},
+                {"url": "https://large.jpg", "width": 400, "height": 400},
+            ],
+        }
+        mock_yt.return_value = mock_instance
+
+        zimm = Zimmporter()
+        results = zimm.search("VLPLdirect123", filter="albums")
+
+        assert len(results) == 1
+        result = results[0]
+        assert result["resultType"] == "playlist"
+        assert result["browseId"] == "VLPLdirect123"
+        assert result["title"] == "Direct Playlist"
+        assert result["author"] == "Playlist Author"
+        assert result["trackCount"] == 5
+        assert result["thumbnail"] == "https://large.jpg"
+        mock_instance.get_playlist.assert_called_once_with("VLPLdirect123")
+        mock_instance.search.assert_not_called()
+
+    def test_search_raw_playlist_id_normalizes_vl_prefix(self, mocker):
+        mock_yt = mocker.patch("zimmporter.core.YTMusic")
+        mock_instance = MagicMock()
+        mock_instance.get_playlist.return_value = {
+            "title": "Raw Playlist",
+            "author": {"name": "Author"},
+            "tracks": [{"title": "One"}, {"title": "Two"}],
+            "thumbnails": [],
+        }
+        mock_yt.return_value = mock_instance
+
+        zimm = Zimmporter()
+        results = zimm.search("PLdirect123")
+
+        assert len(results) == 1
+        assert results[0]["browseId"] == "VLPLdirect123"
+        assert results[0]["trackCount"] == 2
+        assert results[0]["thumbnail"] is None
+        mock_instance.get_playlist.assert_called_once_with("VLPLdirect123")
+        mock_instance.search.assert_not_called()
+
+    def test_search_album_playlist_id_resolves_to_album(self, mocker):
+        mock_yt = mocker.patch("zimmporter.core.YTMusic")
+        mock_instance = MagicMock()
+        mock_instance.get_album_browse_id.return_value = "MPREb_resolved123"
+        mock_instance.get_album.return_value = {
+            "title": "Resolved Album",
+            "year": "2023",
+            "artists": [{"name": "Artist"}],
+            "thumbnails": [],
+        }
+        mock_yt.return_value = mock_instance
+
+        zimm = Zimmporter()
+        results = zimm.search("OLAK5uy_direct123")
+
+        assert len(results) == 1
+        assert results[0]["resultType"] == "album"
+        assert results[0]["browseId"] == "MPREb_resolved123"
+        assert results[0]["title"] == "Resolved Album"
+        assert results[0]["type"] == "Album"
+        mock_instance.get_album_browse_id.assert_called_once_with("OLAK5uy_direct123")
+        mock_instance.get_album.assert_called_once_with("MPREb_resolved123")
+        mock_instance.search.assert_not_called()
+
+    def test_search_failed_direct_id_returns_empty_list(self, mocker):
+        mock_yt = mocker.patch("zimmporter.core.YTMusic")
+        mock_instance = MagicMock()
+        mock_instance.get_album.side_effect = Exception("Album not found")
+        mock_yt.return_value = mock_instance
+
+        zimm = Zimmporter()
+        results = zimm.search("MPREb_missing123")
+
+        assert results == []
+        mock_instance.search.assert_not_called()
+
 
 class TestDownloadAlbumSong:
     def test_returns_correct_dict_shape(self):
